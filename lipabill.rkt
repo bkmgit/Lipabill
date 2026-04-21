@@ -3,7 +3,8 @@
 (require racket/date
          racket/format
          racket/string
-         racket/list)
+         racket/list
+	 db)
 
 ;; Compatibility for string-blank?
 (define (string-blank? s)
@@ -14,26 +15,66 @@
 ;; ------------------------------
 ;; Data models
 ;; ------------------------------
-(struct expense  (id date amount method supplier category note) #:transparent)
-(struct supplier (id name phone account)                         #:transparent)
-(struct db       (expenses suppliers next-expense-id next-supplier-id) #:transparent)
+;(struct expense  (id date amount method supplier category note) #:transparent)
+;(struct supplier (id name phone account)                         #:transparent)
+;(struct db       (expenses suppliers next-expense-id next-supplier-id) #:transparent)
 
 ;; ------------------------------
 ;; Database handling
 ;; ------------------------------
-(define db-file "lipabill-data.rktd")
+(define db-file "lipabill-data.db")
 
-(define (save-db! D)
-  (call-with-output-file db-file
-    (lambda (out)
-      (write D out))
-    #:exists 'replace))
+(define (init-db)
+  (define lpdb (sqlite3-connect #:database db-file #:mode 'create))
+  (query-exec lpdb
+    "CREATE TABLE suppliers (id INTEGER PRIMARY KEY, name TEXT, phone TEXT, account_or_paybill TEXT)")
+  (query-exec lpdb
+    "CREATE TABLE expenses (id INTEGER PRIMARY KEY, date TEXT, amount DECIMAL,
+                            payment_method TEXT, supplier_name TEXT, category TEXT, note TEXT)")
+  (disconnect lpdb))
 
-(define (load-db)
-  (if (file-exists? db-file)
-      (call-with-input-file db-file
-        (lambda (in) (read in)))
-      (db '() '() 1 1)))
+(define (save-db table data-list)
+  (cond
+    [(not (file-exists? db-file))
+      (init-db)])
+  (define lpdb (sqlite3-connect #:database db-file #:mode 'read/write))
+  (cond
+    [(eq? table "suppliers")
+     (query-exec lpdb
+		 "INSERT INTO suppliers (name, phone, account_or_paybill) VALUES ($1, $2, $3)"
+		 (list-ref data-list 0) (list-ref data-list 1) (list-ref data-list 2))]
+    [(eq? table "expenses")
+     (query-exec lpdb
+		 "INSERT INTO expenses (date, amount, payment_method, supplier_name, category, note)
+		  VALUES ($1, $2, $3, $4, $5, $6)"
+		 (list-ref data-list 0) (list-ref data-list 1) (list-ref data-list 2)
+		 (list-ref data-list 3) (list-ref data-list 4) (list-ref data-list 5))])
+  (disconnect lpdb))
+
+(define (load-db table)
+  (cond
+    [(not (file-exists? db-file))
+      (init-db)])
+  (define lpdb (sqlite3-connect #:database db-file #:mode 'read-only))
+ (cond
+   [(eq? table "suppliers")
+      (define results
+	(query-rows lpdb "SELECT * FROM suppliers"))
+      (printf "| id   |   Name    |   Phone   | Account/Paybill |\n")
+      (for ([row results])
+            (printf "| ~a | ~a | ~a | ~a |\n"
+                (vector-ref row 0) (vector-ref row 1) (vector-ref row 2) (vector-ref row 3) ))]
+    [(eq? table "expenses")
+      (define results
+        (query-rows lpdb "SELECT * FROM expenses"))
+      (printf "| id   | date | amount | payment method | supplier name | category | note |\n")
+      (for ([row results])
+            (printf "| ~a | ~a | ~a | ~a | ~a | ~a | ~a |\n"
+		(vector-ref row 0) (vector-ref row 1) (vector-ref row 2) (vector-ref row 3) 
+		(vector-ref row 4) (vector-ref row 5) (vector-ref row 6) ))])
+  (disconnect lpdb))
+
+
 
 ;; ------------------------------
 ;; Prompt helper
@@ -49,29 +90,23 @@
 ;; ------------------------------
 ;; Supplier functions
 ;; ------------------------------
-(define (add-supplier-cli D)
+(define (add-supplier-cli)
   (printf "\n-- Add Supplier --\n")
   (define name    (prompt "Name"))
   (define phone   (prompt "Phone"))
   (define account (prompt "Account/Paybill"))
-  (define sup (supplier (db-next-supplier-id D) name phone account))
-  (define new-suppliers (cons sup (db-suppliers D)))
-  (define D* (db (db-expenses D) new-suppliers (db-next-expense-id D) (add1 (db-next-supplier-id D))))
-  (save-db! D*)
-  (printf "✅ Saved supplier ~a (id ~a)\n" name (supplier-id sup))
-  D*)
+  (define supplier (list name phone account))
+  (save-db "suppliers" supplier)
+  (printf "✅ Saved supplier ~a | ~a | ~a |\n" name phone account))
 
-(define (list-suppliers D)
+(define (list-suppliers)
   (printf "\n-- Suppliers --\n")
-  (for ([s (in-list (reverse (db-suppliers D)))])
-    (printf "#~a | ~a | ~a | ~a\n"
-            (supplier-id s) (supplier-name s) (supplier-phone s) (supplier-account s)))
-  D)
+  (load-db "suppliers"))
 
 ;; ------------------------------
 ;; Expense functions
 ;; ------------------------------
-(define (add-expense-cli D)
+(define (add-expense-cli)
   (printf "\n-- Add Expense --\n")
   (define date (prompt "Date YYYY-MM-DD" (format "~a-~a-~a" (date-year (current-date)) (date-month (current-date)) (date-day (current-date)))))
   (define amount-str (prompt "Amount (e.g., 1200.50)"))
@@ -82,32 +117,19 @@
   (define supplier-name (prompt "Supplier name (leave blank if none)" ""))
   (define category (prompt "Category (e.g., Inventory, Transport)" "General"))
   (define note (prompt "Note" ""))
-  (define exp (expense (db-next-expense-id D) date amount method supplier-name category note))
-  (define new-expenses (cons exp (db-expenses D)))
-  (define D* (db new-expenses (db-suppliers D) (add1 (db-next-expense-id D)) (db-next-supplier-id D)))
-  (save-db! D*)
-  (printf "✅ Saved expense id ~a: ~a ~a to ~a (~a)\n"
-          (expense-id exp) date amount supplier-name method)
-  D*)
+  (define expense (list date amount method supplier-name category note))
+  (save-db "expenses" expense)
+  (printf "✅ Saved expense  ~a ~a to ~a (~a)\n"
+           date amount supplier-name method))
 
-(define (list-expenses D)
+(define (list-expenses)
   (printf "\n-- Expenses --\n")
-  (for ([e (in-list (reverse (db-expenses D)))])
-    (printf "#~a | ~a | ~a | ~a | ~a | ~a | ~a\n"
-            (expense-id e)
-            (expense-date e)
-            (expense-amount e)
-            (expense-method e)
-            (expense-supplier e)
-            (expense-category e)
-            (expense-note e)))
-  D)
+  (load-db "expenses"))
 
 ;; ------------------------------
 ;; CLI Loop
 ;; ------------------------------
 (define (main)
-  (define D (load-db))
   (let loop ()
     (printf "\nLipabill CLI — choose an option:\n")
     (printf "1) Add supplier\n")
@@ -118,12 +140,12 @@
     (define choice (prompt "Enter choice" "0"))
     (define D* 
       (case (string->number choice)
-        [(1) (add-supplier-cli D)]
-        [(2) (list-suppliers D)]
-        [(3) (add-expense-cli D)]
-        [(4) (list-expenses D)]
+        [(1) (add-supplier-cli)]
+        [(2) (list-suppliers)]
+        [(3) (add-expense-cli)]
+        [(4) (list-expenses)]
         [(0) (begin (printf "Exiting...\n") (exit 0))]
-        [else (begin (printf "Invalid choice\n") D)]))
+        [else (begin (printf "Invalid choice\n") (loop))]))
     (loop)))
 
 ;; ------------------------------
