@@ -3,7 +3,9 @@
 (require racket/date
          racket/format
          racket/string
-         racket/list)
+         racket/list
+	 csv-reading
+	 csv-writing)
 
 ;; Compatibility for string-blank?
 (define (string-blank? s)
@@ -14,26 +16,29 @@
 ;; ------------------------------
 ;; Data models
 ;; ------------------------------
-(struct expense  (id date amount method supplier category note) #:transparent)
-(struct supplier (id name phone account)                         #:transparent)
-(struct db       (expenses suppliers next-expense-id next-supplier-id) #:transparent)
+;;(struct expense  (id date amount method supplier category note) #:transparent)
+;;(struct supplier (id name phone account)                         #:transparent)
 
 ;; ------------------------------
 ;; Database handling
 ;; ------------------------------
-(define db-file "lipabill-data.rktd")
+(define suppliers-file "lipabill-suppliers.csv")
+(define expenses-file "lipabill-expenses.csv")
 
-(define (save-db! D)
-  (call-with-output-file db-file
+(define (write-out-csv data filename-out)
+  (call-with-output-file filename-out #:exists 'truncate
     (lambda (out)
-      (write D out))
-    #:exists 'replace))
+      (display-table data out))))
 
-(define (load-db)
-  (if (file-exists? db-file)
-      (call-with-input-file db-file
-        (lambda (in) (read in)))
-      (db '() '() 1 1)))
+(define (load-suppliers)
+  (if (file-exists? suppliers-file)
+      (csv->list (open-input-file suppliers-file))
+      (list (list "name" "phone" "account"))))
+
+(define (load-expenses)
+  (if (file-exists? expenses-file)
+      (csv->list (open-input-file expenses-file))
+      (list (list "date" "amount" "method" "supplier" "category" "note"))))
 
 ;; ------------------------------
 ;; Prompt helper
@@ -49,29 +54,29 @@
 ;; ------------------------------
 ;; Supplier functions
 ;; ------------------------------
-(define (add-supplier-cli D)
+(define (add-supplier-cli)
+  (define suppliers (load-suppliers))
   (printf "\n-- Add Supplier --\n")
   (define name    (prompt "Name"))
   (define phone   (prompt "Phone"))
   (define account (prompt "Account/Paybill"))
-  (define sup (supplier (db-next-supplier-id D) name phone account))
-  (define new-suppliers (cons sup (db-suppliers D)))
-  (define D* (db (db-expenses D) new-suppliers (db-next-expense-id D) (add1 (db-next-supplier-id D))))
-  (save-db! D*)
-  (printf "✅ Saved supplier ~a (id ~a)\n" name (supplier-id sup))
-  D*)
+  (define new-suppliers (append suppliers (list (list name phone account))))
+  (write-out-csv new-suppliers suppliers-file)
+  (printf "✅ Added supplier ~a ~a ~a \n" name phone account))
 
-(define (list-suppliers D)
+(define (list-suppliers)
+  (define suppliers (load-suppliers))
   (printf "\n-- Suppliers --\n")
-  (for ([s (in-list (reverse (db-suppliers D)))])
-    (printf "#~a | ~a | ~a | ~a\n"
-            (supplier-id s) (supplier-name s) (supplier-phone s) (supplier-account s)))
-  D)
+  (for ([supplier suppliers])
+    (for ([item supplier])
+      (printf "| ~a " item))
+    (printf "|\n")))
 
 ;; ------------------------------
 ;; Expense functions
 ;; ------------------------------
-(define (add-expense-cli D)
+(define (add-expense-cli)
+  (define expenses (load-expenses))
   (printf "\n-- Add Expense --\n")
   (define date (prompt "Date YYYY-MM-DD" (format "~a-~a-~a" (date-year (current-date)) (date-month (current-date)) (date-day (current-date)))))
   (define amount-str (prompt "Amount (e.g., 1200.50)"))
@@ -82,32 +87,23 @@
   (define supplier-name (prompt "Supplier name (leave blank if none)" ""))
   (define category (prompt "Category (e.g., Inventory, Transport)" "General"))
   (define note (prompt "Note" ""))
-  (define exp (expense (db-next-expense-id D) date amount method supplier-name category note))
-  (define new-expenses (cons exp (db-expenses D)))
-  (define D* (db new-expenses (db-suppliers D) (add1 (db-next-expense-id D)) (db-next-supplier-id D)))
-  (save-db! D*)
-  (printf "✅ Saved expense id ~a: ~a ~a to ~a (~a)\n"
-          (expense-id exp) date amount supplier-name method)
-  D*)
+  (define new-expenses (append expenses (list (list date amount method supplier-name category note))))
+  (write-out-csv new-expenses expenses-file)
+  (printf "✅ Added expense ~a ~a to ~a (~a)\n"
+           date amount supplier-name method))
 
-(define (list-expenses D)
+(define (list-expenses)
+  (define expenses (load-expenses))
   (printf "\n-- Expenses --\n")
-  (for ([e (in-list (reverse (db-expenses D)))])
-    (printf "#~a | ~a | ~a | ~a | ~a | ~a | ~a\n"
-            (expense-id e)
-            (expense-date e)
-            (expense-amount e)
-            (expense-method e)
-            (expense-supplier e)
-            (expense-category e)
-            (expense-note e)))
-  D)
+  (for ([expense expenses])
+    (for ([item expense])
+      (printf "| ~a " item))
+    (printf "|\n")))
 
 ;; ------------------------------
 ;; CLI Loop
 ;; ------------------------------
 (define (main)
-  (define D (load-db))
   (let loop ()
     (printf "\nLipabill CLI — choose an option:\n")
     (printf "1) Add supplier\n")
@@ -118,12 +114,12 @@
     (define choice (prompt "Enter choice" "0"))
     (define D* 
       (case (string->number choice)
-        [(1) (add-supplier-cli D)]
-        [(2) (list-suppliers D)]
-        [(3) (add-expense-cli D)]
-        [(4) (list-expenses D)]
+        [(1) (add-supplier-cli)]
+        [(2) (list-suppliers)]
+        [(3) (add-expense-cli)]
+        [(4) (list-expenses)]
         [(0) (begin (printf "Exiting...\n") (exit 0))]
-        [else (begin (printf "Invalid choice\n") D)]))
+        [else (begin (printf "Invalid choice\n") (loop))]))
     (loop)))
 
 ;; ------------------------------
